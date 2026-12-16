@@ -47,6 +47,8 @@ Builds go to `dist/`. Filenames stay the same across releases. Each module recor
 
 `check` ignores any files already in `dist/`. To verify release packages in a specific directory, run `.\run.ps1 verify all --out 'path to folder'`. With `build`, `--out` sets the output directory. The build replaces existing files with matching names.
 
+`build` refuses to write to the game directory. If `Content/DLC` or `Content/Paks` points to external storage through a directory junction, the same protection covers the junction target and all its subdirectories.
+
 You can also run Bun directly from the repository root. `bun test` uses synthetic data. On Windows it also tests argument forwarding and exit codes with each available version of PowerShell. Run `bun run typecheck` to check types.
 
 ```sh

@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join as path } from "node:path";
 import { BR145 } from "../mods/br145/target";
@@ -125,6 +127,8 @@ describe("VM and binary fields", () => {
 });
 
 describe("input and output guards", () => {
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+
   test("rejects unknown stock inputs and releases", () => {
     const data = Buffer.from("unknown");
     expect(() => checkHash("sample", data, "0".repeat(64))).toThrow("Unsupported stock file");
@@ -159,9 +163,64 @@ describe("input and output guards", () => {
     try {
       const game = mkdtempSync(path(root, "game-"));
       const link = path(root, "link");
-      symlinkSync(game, link, process.platform === "win32" ? "junction" : "dir");
+      symlinkSync(game, link, linkType);
       expect(() => writeOutput(path(link, "DLC"), game, MU, REGISTRY)).toThrow("inside game");
       expect(readdirSync(game)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true });
+    }
+  });
+
+  for (const folder of ["DLC", "Paks"]) {
+    test(`protects external ${folder} through its junction, real path and another alias`, () => {
+      const root = mkdtempSync(path(tmpdir(), "tsw-external-"));
+      try {
+        const content = path(root, "game", "WindowsNoEditor", "TS2Prototype", "Content");
+        const linked = path(content, folder);
+        const external = path(root, folder);
+        const alias = path(root, "alias");
+        mkdirSync(content, { recursive: true });
+        mkdirSync(external);
+        symlinkSync(external, linked, linkType);
+        symlinkSync(external, alias, linkType);
+        const existing = path(external, MU.filename);
+        writeFileSync(existing, "original");
+
+        for (const out of [linked, external, alias]) {
+          expect(() => writeOutput(out, content, MU, REGISTRY)).toThrow("inside game");
+          expect(() => writeOutput(path(out, "new", "mods"), content, MU, REGISTRY)).toThrow("inside game");
+        }
+        expect(readFileSync(existing, "utf8")).toBe("original");
+        expect(readdirSync(external)).toEqual([MU.filename]);
+
+        const sibling = path(root, folder + "-output");
+        const safeLink = path(root, "output-link");
+        mkdirSync(sibling);
+        symlinkSync(sibling, safeLink, linkType);
+        writeOutput(path(safeLink, "dist"), content, MU, REGISTRY);
+        expect(readFileSync(path(sibling, "dist", MU.filename))).toEqual(REGISTRY);
+      } finally {
+        rmSync(root, { recursive: true });
+      }
+    });
+  }
+
+  test("rejects a path under DLC even when a nested junction points outside it", () => {
+    const root = mkdtempSync(path(tmpdir(), "tsw-nested-"));
+    try {
+      const content = path(root, "Content");
+      const dlc = path(content, "DLC");
+      const external = mkdtempSync(path(root, "external-"));
+      const nested = mkdtempSync(path(root, "nested-"));
+      const alias = path(root, "alias");
+      mkdirSync(content);
+      symlinkSync(external, dlc, linkType);
+      symlinkSync(external, alias, linkType);
+      symlinkSync(nested, path(external, "mods"), linkType);
+      for (const dir of [dlc, external, alias]) {
+        expect(() => writeOutput(path(dir, "mods", "new"), content, BR145, REGISTRY)).toThrow("inside game");
+      }
+      expect(readdirSync(nested)).toEqual([]);
     } finally {
       rmSync(root, { recursive: true });
     }

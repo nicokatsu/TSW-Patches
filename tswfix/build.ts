@@ -89,13 +89,36 @@ function canonical(path: string): string {
   return join(canonical(dirname(full)), basename(full));
 }
 
-export function writeOutput(out: string, content: string, target: Target, data: Buffer, replace = renameSync) {
-  const dir = canonical(out);
+function inside(root: string, dir: string) {
+  const rel = relative(root, dir);
+  return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep);
+}
+
+function outputDirectory(out: string, content: string) {
   const root = canonical(content);
   const game = /[\\/]WindowsNoEditor[\\/]TS2Prototype[\\/]Content$/i.test(root)
     ? resolve(root, "../../..") : root;
-  const rel = relative(game, dir);
-  ensure(isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep), "Refusing to write inside game directory");
+  // DLC and Paks can be junctions to independent locations outside the game.
+  const protectedRoots = [game, canonical(join(root, "DLC")), canonical(join(root, "Paks"))];
+  function check(dir: string) {
+    ensure(!protectedRoots.some(base => inside(base, dir)), "Refusing to write inside game directory");
+  }
+
+  const requested = resolve(out);
+  check(requested);
+  const dir = canonical(requested);
+  if (dir !== requested) {
+    check(dir);
+    // A chain of junctions can enter a protected tree and then leave it again.
+    for (let at = dirname(requested); at !== dirname(at); at = dirname(at)) {
+      if (lstatSync(at, { throwIfNoEntry: false })) check(realpathSync.native(at));
+    }
+  }
+  return dir;
+}
+
+export function writeOutput(out: string, content: string, target: Target, data: Buffer, replace = renameSync) {
+  const dir = outputDirectory(out, content);
   ensure(basename(target.filename) === target.filename && target.filename.endsWith(".pak"), "Invalid pak name");
   mkdirSync(dir, { recursive: true });
   const path = join(dir, target.filename);
