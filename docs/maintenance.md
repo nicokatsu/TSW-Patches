@@ -2,12 +2,14 @@
 
 ## Handover baseline for 2026-12-16
 
-Both patches were built directly from original TSW 7 assets using Python 3.12.14 and zlib 1.3.2. Each output was compared byte for byte with the corresponding file from before the handover. `check` and `verify` use the release SHA-256 hashes defined for [mu](../mods/mu/target.py) and [br145](../mods/br145/target.py).
+Both patches were built directly from original TSW 7 assets using Bun 1.4.0-canary.1 and TypeScript 5.9.3. Both pak files now have unversioned filenames and match their pre-migration releases byte for byte. `check` and `verify` use the release SHA-256 hashes defined for [mu](../mods/mu/target.ts) and [br145](../mods/br145/target.ts).
 
 | Target | File size | Verification results |
 | --- | ---: | --- |
 | Class 70 / 66 v3.1 | 164717 bytes | 5 entries. The logic matches v3 with debug labels. Both cabs use the original handle text again. |
 | BR 145 Expert v3 | 30918 bytes | 3 entries. Retains the v2 voice changes and uses the same package layout as the Class 70 patch. |
+
+The pak writer uses `pako@1.0.11` and calls `deflate` independently for each 64 KiB block at level 6. A different compressor may produce different bytes. When upgrading dependencies, check the pre-migration hash of the synthetic package in `tests/tools.test.ts` as well as both release hashes.
 
 Older debugging scripts depended on earlier patches and local checkpoints. This project builds the final patches directly from the original Blueprints. It includes no tools for inspecting game memory or reading saved games.
 
@@ -15,26 +17,28 @@ Older debugging scripts depended on earlier patches and local checkpoints. This 
 
 | File | Responsibilities |
 | --- | --- |
-| `tswfix/__main__.py` | Parse arguments, locate files, and dispatch commands. |
-| `tswfix/model.py` and `tswfix/targets.py` | Define the target interface, register CLI targets, and set the batch execution order. |
-| `tswfix/build.py` | Read original assets, validate inputs, control package entry order, verify releases, and write output. |
-| `tswfix/pak.py` | Read the unencrypted v10 and v11 indexes used here. Write v11 packages with Zlib compression, 2 KiB alignment, and 64 KiB blocks. |
-| `tswfix/asset.py` | Handle split uasset and uexp files, name and export tables, and data boundaries. |
-| `tswfix/decoder.py` and `vm.py` | Decode only the required Kismet instructions, track serialized lengths and VM addresses, and relocate branches. |
-| `mods/<target>/target.py` | Define the target name, version, paths, input fingerprints, output baseline, and entry points for patching and replay. |
-| `mods/<target>/patch.py` | Apply Blueprint changes and check the affected exports. |
-| `mods/<target>/replay.py` | Decode and replay the new pak file, simulating selected native game calls. |
+| `tswfix/cli.ts` | Parse arguments, locate files, and dispatch commands. |
+| `tswfix/model.ts` and `tswfix/targets.ts` | Define the target interface, register CLI targets, and set the batch execution order. |
+| `tswfix/build.ts` | Read original assets, validate inputs, control package entry order, verify releases, and write output. |
+| `tswfix/binary.ts` | Read large packages by offset, read in-memory buffers, and handle little-endian integers and Unreal Engine strings. |
+| `tswfix/pak.ts` | Read the unencrypted v10 and v11 indexes used here. Write v11 packages with Zlib compression, 2 KiB alignment, and 64 KiB blocks. |
+| `tswfix/asset.ts` | Handle split uasset and uexp files, name and export tables, and data boundaries. |
+| `tswfix/decoder.ts` and `vm.ts` | Decode only the required Kismet instructions, track serialized lengths and VM addresses, and relocate branches. |
+| `tswfix/replay.ts` | Run instructions decoded from the package. Share branch, stack, and arithmetic logic across modules. Each locomotive module simulates the native calls it needs. |
+| `mods/<target>/target.ts` | Define the target name, version, paths, input fingerprints, output baseline, and entry points for patching and replay. |
+| `mods/<target>/patch.ts` | Apply Blueprint changes and check the affected exports. |
+| `mods/<target>/replay.ts` | Decode and replay the new pak file, simulating selected native game calls. |
 | `tests/` | Test shared tools, target registration, and command dispatch with synthetic data. |
 
 The mount point is `../../../TS2Prototype/Plugins/DLC/`. The first entry in each package is the plugin's `AssetRegistry.bin`. The build stops if the original DLC already contains a registry at that path. Each build reads back the files, verifies the hash and directory indexes, and checks that only permitted exports changed. The tools support only the TSW asset layouts verified so far.
 
 ## Adding a patch
 
-1. Create `__init__.py`, `target.py`, `patch.py`, `replay.py`, and `README.md` under `mods/<target>/`. Pick a unique CLI name. Reserve `all` for batch operations.
-2. Create `TARGET = Target(...)` using [BR 145](../mods/br145/target.py) as a reference. Populate `paths` in package order. Use the same keys in the same order in `inputs` to store the SHA-256 hashes for each uasset and uexp pair. Store fingerprints for required base game assets in `core`. Choose a unique output filename. The index depends on `seed_text`, so do not change it automatically when updating the version.
-3. Implement `patch(key, asset, core_names)` to return the modified `Asset` and `run(content, assets, require_receivers)` to check behavior using assets read back from the package. Assign these functions to `TARGET.patch` and `TARGET.replay`, respectively. Enable `supports_receivers` only for targets that need paired replay with Class 66 receivers.
-4. Import the new target in `tswfix/targets.py` and add it to the registry. Add synthetic tests under `tests/` and update the target list in the root README and the module documentation.
-5. From the repository root, run `.\run.cmd test`, `.\run.cmd inspect <target>`, `.\run.cmd replay <target>`, and `.\run.cmd build <target>` in order. After confirming the expected behavior and release baseline, run `.\run.cmd check all --require-receivers`, `.\run.cmd build all`, and `.\run.cmd verify all`. If DLCs are missing, test the available targets and record any gaps.
+1. Create `target.ts`, `patch.ts`, `replay.ts`, and `README.md` under `mods/<target>/`. Pick a unique CLI name. Reserve `all` for batch operations.
+2. Define a `Target` object using [BR 145](../mods/br145/target.ts) as a reference. For each Blueprint, store its `key`, `path`, and SHA-256 hashes for `header` and `body` in the `inputs` array in package order. Store fingerprints for required base game assets in `core`. Choose a unique `filename` without a version number and store the version separately in `version`. Keep `seedText` unchanged across releases because it determines the index seed.
+3. Implement `patch(key, asset, coreNames)` to return the modified `Asset` and `replay(content, assets, requireReceivers)` to check behavior using assets read back from the package. Assign these functions to the target's `patch` and `replay` properties, respectively. Enable `supportsReceivers` only for targets that need paired replay with Class 66 receivers.
+4. Import the new target in `tswfix/targets.ts` and add it to the registry. Add synthetic tests under `tests/` and update the target list in the root README and the module documentation.
+5. From the repository root, run `.\run.ps1 test`, `.\run.ps1 inspect <target>`, `.\run.ps1 replay <target>`, and `.\run.ps1 build <target>` in order. After confirming the expected behavior and release baseline, run `.\run.ps1 check all --require-receivers`, `.\run.ps1 build all`, and `.\run.ps1 verify all`. If DLCs are missing, test the available targets and record any gaps.
 
 ## Class 70 / 66 multiple-unit operation
 
@@ -82,6 +86,6 @@ For each variant, try a short press, then hold Override while passing an active 
 ## After a game update
 
 1. Use `inspect` to compare the original entries and record the old and new hashes. If an input changes, assume its old offsets no longer apply.
-2. Use `Pak.get` and `Asset(header, body)` to examine the new file's `exports`, `imports`, names, and component locations. Confirm export indices by function name. Use `vm.decode(asset, index)` to inspect each instruction's address, text, and next address. Check value offsets, context lengths, and branch targets against the patch module.
-3. Update the reviewed input fingerprints, any affected mappings, and the relevant tests. Run `replay` before `build`. If a compression library change appears to be the only reason the package hash differs, use `build.unpack` to compare each Blueprint's header and body separately. A changed hash alone does not establish a verified release.
-4. After the changes pass in-game regression tests, update the release filenames, output hashes, and these notes. Finally, run `test`, `check`, and `verify`.
+2. Use `Pak.get` and `new Asset(header, body)` to examine the new file's `exports`, `imports`, names, and component locations. Confirm export indices by function name. Use `decode(asset, index)` to read instructions by VM address and inspect `text`, `next`, `target`, and `raw`. Check value offsets, context lengths, and branch targets against the patch module.
+3. Update the reviewed input fingerprints, any affected mappings, and the relevant tests. Run `replay` before `build`. If a compression library change appears to be the only reason the package hash differs, use `unpack(data, target)` to compare each Blueprint's header and body separately. A changed hash alone does not establish a verified release.
+4. After the changes pass in-game regression tests, update the version, output hashes, and these notes. Keep the existing filenames. Finally, run `bun run typecheck`, `test`, `check`, and `verify`.

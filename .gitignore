@@ -1,10 +1,6 @@
-__pycache__/
-*.py[cod]
-.venv/
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-.coverage
+node_modules/
+coverage/
+*.tsbuildinfo
 dist/
 build/
 *.pak
