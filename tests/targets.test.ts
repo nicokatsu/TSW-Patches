@@ -1,12 +1,16 @@
-import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync,
+  statSync, symlinkSync, utimesSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { BR145 } from "../mods/br145/target";
 import { MU } from "../mods/mu/target";
 import { Asset } from "../tswfix/asset";
 import { encode, i32, join as concat } from "../tswfix/binary";
-import { build } from "../tswfix/build";
+import { build, sha256 } from "../tswfix/build";
 import { contentRoot, run, UsageError } from "../tswfix/cli";
 import { CORE, registry, seed, type Target } from "../tswfix/model";
 import { Pak } from "../tswfix/pak";
@@ -121,6 +125,134 @@ test("build all defers writes until every transform succeeds", () => {
     };
     expect(() => run(["build", "--out", out], deps)).toThrow("second transform failed");
     expect(existsSync(out)).toBe(false);
+  });
+});
+
+// Use real package checks with synthetic assets. No test installs into the user's Documents.
+function installation(root: string) {
+  const docs = join(root, "OneDrive", "我的 文档");
+  const dest = join(docs, "My Games", "TrainSimWorld7", "Saved", "UserContent");
+  const source = join(root, "packages");
+  mkdirSync(docs, { recursive: true });
+  mkdirSync(source);
+  const releases = targets.map(t => {
+    const target = { ...t, patch: (_key: string, asset: Asset) => asset };
+    const data = build("", target, () => ({
+      names: new Map(), assets: new Map(t.inputs.map(i => [i.key, fixture()])),
+    }));
+    writeFileSync(join(source, t.filename), data);
+    return { ...target, sha256: sha256(data) };
+  });
+  const deps = {
+    ...fakeTools(root), targets: releases,
+    build: () => { throw new Error("unexpected build"); },
+  };
+  const install = (...args: string[]) => run(["install", ...args, "--documents", docs, "--out", source], deps);
+  return { docs, dest, source, deps, install };
+}
+
+test("install selects only the requested package and skips identical files", () => {
+  for (const t of targets) temporary(root => {
+    const { source, dest, install } = installation(root);
+    const other = t === MU ? BR145 : MU;
+    rmSync(join(source, other.filename));
+    mkdirSync(dest, { recursive: true });
+    const file = join(dest, t.filename);
+    writeFileSync(file, "old");
+    writeFileSync(join(dest, other.filename), "untouched");
+    writeFileSync(join(dest, "unrelated.pak"), "unrelated");
+    install(t.mod);
+    expect(readFileSync(file)).toEqual(readFileSync(join(source, t.filename)));
+    expect(readFileSync(join(dest, other.filename), "utf8")).toBe("untouched");
+    expect(readFileSync(join(dest, "unrelated.pak"), "utf8")).toBe("unrelated");
+    utimesSync(file, 1000000000, 1000000000);
+    const before = statSync(file).mtimeMs;
+    install(t.mod);
+    expect(statSync(file).mtimeMs).toBe(before);
+  });
+});
+
+test("install and install all create UserContent and copy only registered packages", () => {
+  for (const args of [[], ["all"]]) temporary(root => {
+    const { source, dest, install } = installation(root);
+    writeFileSync(join(source, "unrelated.pak"), "not selected");
+    install(...args);
+    expect(readdirSync(dest).sort()).toEqual(targets.map(t => t.filename).sort());
+    for (const t of targets) {
+      expect(readFileSync(join(dest, t.filename))).toEqual(readFileSync(join(source, t.filename)));
+    }
+  });
+});
+
+test("install avoids recreating existing UserContent folders on OneDrive", () => {
+  temporary(root => {
+    const { install } = installation(root);
+    const mkdir = spyOn(fs, "mkdirSync");
+    try {
+      install("mu");
+      expect(mkdir).toHaveBeenCalledTimes(1);
+      install("br145");
+      expect(mkdir).toHaveBeenCalledTimes(1);
+    } finally {
+      mkdir.mockRestore();
+    }
+  });
+});
+
+test("install builds missing default packages in memory and verifies them before writing", () => {
+  temporary(root => {
+    const { docs, source, dest, deps } = installation(root);
+    const calls: string[] = [];
+    const original = process.cwd();
+    try {
+      process.chdir(root);
+      mkdirSync("dist");
+      writeFileSync(join("dist", MU.filename), readFileSync(join(source, MU.filename)));
+      const args = ["install", "--documents", docs];
+      expect(() => run(args, { ...deps, build: () => Buffer.from("bad") })).toThrow("differs from release");
+      expect(existsSync(dest)).toBe(false);
+      run(args, { ...deps, build: (_, t) => {
+        calls.push(t.mod);
+        return readFileSync(join(source, t.filename));
+      } });
+      expect(calls).toEqual([BR145.mod]);
+      expect(readdirSync("dist")).toEqual([MU.filename]);
+      expect(readdirSync(dest).sort()).toEqual(targets.map(t => t.filename).sort());
+    } finally {
+      process.chdir(original);
+    }
+  });
+});
+
+test("install all verifies every source before changing the destination", () => {
+  temporary(root => {
+    const { source, dest, install } = installation(root);
+    mkdirSync(dest, { recursive: true });
+    const original = join(dest, MU.filename);
+    writeFileSync(original, "preserve");
+    writeFileSync(join(source, BR145.filename), "corrupt");
+    expect(() => install("all")).toThrow("differs from release");
+    rmSync(join(source, BR145.filename));
+    expect(() => install("all")).toThrow();
+    expect(readdirSync(dest)).toEqual([MU.filename]);
+    expect(readFileSync(original, "utf8")).toBe("preserve");
+  });
+});
+
+test("install requires Documents and refuses a UserContent junction into game DLC", () => {
+  temporary(root => {
+    const { dest, deps, install } = installation(root);
+    expect(() => run(["install", "mu"], deps)).toThrow(UsageError);
+    expect(() => run(["install", "mu", "--documents", "."], deps)).toThrow(UsageError);
+    expect(() => run(["build", "mu", "--out", root, "--documents", root], deps)).toThrow(UsageError);
+    expect(() => install("unknown")).toThrow(UsageError);
+    expect(() => install("all", "--require-receivers")).toThrow(UsageError);
+    const dlc = join(deps.contentRoot(), "DLC");
+    mkdirSync(dlc, { recursive: true });
+    mkdirSync(join(dest, ".."), { recursive: true });
+    symlinkSync(dlc, dest, process.platform === "win32" ? "junction" : "dir");
+    expect(() => install("mu")).toThrow("inside game");
+    expect(readdirSync(dlc)).toEqual([]);
   });
 });
 

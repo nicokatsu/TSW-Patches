@@ -120,7 +120,8 @@ function outputDirectory(out: string, content: string) {
 export function writeOutput(out: string, content: string, target: Target, data: Buffer, replace = renameSync) {
   const dir = outputDirectory(out, content);
   ensure(basename(target.filename) === target.filename && target.filename.endsWith(".pak"), "Invalid pak name");
-  mkdirSync(dir, { recursive: true });
+  // Bun can report EEXIST for recursive mkdir on an existing OneDrive folder.
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) mkdirSync(dir, { recursive: true });
   const path = join(dir, target.filename);
   const old = lstatSync(path, { throwIfNoEntry: false });
   ensure(!old?.isSymbolicLink(), `Refusing to replace a symlink: ${path}`);

@@ -32,7 +32,28 @@ $env:TSW_CONTENT = '<game root or Content directory>'
 .\run.ps1 build mu
 ```
 
-Builds go to `dist/`. Filenames stay the same across releases. Each module records its version in `target.ts`. When upgrading, remove older versions of the same patch from the installation folder to avoid loading it twice. The tools never install patches, start the game, or modify saved games. The source distribution excludes game files, older patches, saved games, and prebuilt pak files.
+Builds go to `dist/`. Filenames stay the same across releases. Each module records its version in `target.ts`. The source distribution excludes game files, older patches, saved games, and prebuilt pak files.
+
+## Installing patches for TSW 7
+
+Run `bun install` once to install the dependencies. Then choose one of the following commands.
+
+```powershell
+.\run.ps1 install mu      # Class 70 / 66 only
+.\run.ps1 install br145   # BR 145 Expert only
+.\run.ps1 install all     # Both patches, also available as .\run.ps1 install
+```
+
+The script locates your Windows Documents folder, including folders redirected to OneDrive. It creates `My Games\TrainSimWorld7\Saved\UserContent` under Documents if needed and installs the patches there. Only `install` writes patches to this folder. The script never starts the game or changes saved games.
+
+By default, the installer reads the selected packages from `dist/`. If a package is missing, it builds it in memory from the original DLC. All selected packages must pass release verification before the installer writes any files. It then replaces each matching file atomically and reads it back to verify it. If a file is locked, earlier replacements stay in place. Release the lock and run the command again.
+
+The installer skips identical files and leaves unrelated files alone. Move any older packages with version numbers in their filenames out of the installation folder to avoid loading the same patch twice.
+
+The installer needs to locate the game directory to protect the original files. Two options control where it reads and writes packages.
+
+- `--out PATH` sets the **source directory** for existing packages. A missing package causes the command to fail.
+- `--documents PATH` specifies the absolute path to an existing Documents folder. The installer appends the subdirectory shown above. This option is required when running `install` directly with Bun.
 
 ## Commands
 
@@ -41,13 +62,14 @@ Builds go to `dist/`. Filenames stay the same across releases. Each module recor
 | `test` | Test target selection, pak reading and writing, corruption detection, branch relocation, and input and output safeguards using synthetic data. | No |
 | `inspect` | Print SHA-256 hashes for the required original entries and exit on a mismatch without modifying any assets. | Yes |
 | `build` | Build from original assets, check package contents, indexes, export tables, and jumps, then write the packages to `dist/`. | Yes |
+| `install` | Verify and install the selected patches in `UserContent` under Documents. | Yes |
 | `verify` | Check existing pak files on disk against the release baselines. | No |
 | `replay` | Rebuild in memory, decode the generated pak files, and replay their behavior during development. | Yes |
 | `check` | Rebuild in memory, require a match with the release hashes, and replay the patched behavior. | Yes |
 
 `check` ignores any files already in `dist/`. To verify release packages in a specific directory, run `.\run.ps1 verify all --out 'path to folder'`. With `build`, `--out` sets the output directory. The build replaces existing files with matching names.
 
-`build` refuses to write to the game directory. If `Content/DLC` or `Content/Paks` points to external storage through a directory junction, the same protection covers the junction target and all its subdirectories.
+Both `build` and `install` refuse to write to the game directory. If `Content/DLC` or `Content/Paks` points to external storage through a directory junction, the same protection covers the junction target and all its subdirectories.
 
 You can also run Bun directly from the repository root. `bun test` uses synthetic data. On Windows it also tests argument forwarding and exit codes with each available version of PowerShell. Run `bun run typecheck` to check types.
 

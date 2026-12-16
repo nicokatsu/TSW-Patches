@@ -1,7 +1,7 @@
 import { AssertionError } from "node:assert";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 import { build, sha256, sources, unpack, verify, writeOutput } from "./build";
 import { CORE, type Target } from "./model";
@@ -36,7 +36,8 @@ function parse(argv: string[]) {
       args: argv, allowPositionals: true,
       options: {
         content: { type: "string" },
-        out: { type: "string", default: "dist" },
+        out: { type: "string" },
+        documents: { type: "string" },
         "require-receivers": { type: "boolean", default: false },
         help: { type: "boolean", short: "h" },
       },
@@ -46,8 +47,15 @@ function parse(argv: string[]) {
   }
 }
 
-const actions = ["inspect", "build", "verify", "replay", "check"];
+const actions = ["inspect", "build", "verify", "replay", "check", "install"];
 const tools = { contentRoot, build, unpack, targets: targets as readonly Target[], log: console.log };
+
+function userContent(documents?: string) {
+  if (!documents || !isAbsolute(documents) || !statSync(documents, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new UsageError("Cannot locate Documents. Use .\\run.ps1 install or supply --documents PATH.");
+  }
+  return join(documents, "My Games", "TrainSimWorld7", "Saved", "UserContent");
+}
 
 export function run(argv: string[], deps = tools) {
   const { values, positionals } = parse(argv);
@@ -55,7 +63,9 @@ export function run(argv: string[], deps = tools) {
   const selected = deps.targets.filter(t => name === "all" || name === t.mod);
   const names = ["all", ...deps.targets.map(t => t.mod)];
   const usage = `Usage: bun run tswfix/cli.ts <${actions.join("|")}> [${names.join("|")}]` +
-    " [--content PATH] [--out PATH] [--require-receivers]";
+    " [--content PATH] [--out PATH] [--require-receivers]\n" +
+    `Install: .\\run.ps1 install [${names.join("|")}] [--documents PATH] [--out SOURCE]\n` +
+    "PowerShell detects Documents automatically. Direct Bun usage requires --documents PATH.";
   if (values.help) {
     deps.log(usage);
     return;
@@ -66,7 +76,10 @@ export function run(argv: string[], deps = tools) {
   if (strict && (!replay || !selected.some(t => t.supportsReceivers))) {
     throw new UsageError("--require-receivers is for MU replay/check only");
   }
-  const out = values.out;
+  const installing = action === "install";
+  if (!installing && values.documents !== undefined) throw new UsageError("--documents is for install only");
+  const out = values.out ?? "dist";
+  const destination = installing ? userContent(values.documents) : out;
   const content = action === "verify" ? "" : deps.contentRoot(values.content ?? process.env.TSW_CONTENT);
   if (content) deps.log("Content:", content);
   const pending = new Map<Target, Buffer>();
@@ -75,15 +88,24 @@ export function run(argv: string[], deps = tools) {
       sources(content, target, true);
       continue;
     }
-    const data = action === "verify" ? readFileSync(join(out, target.filename)) : deps.build(content, target);
-    const assets = action === "verify" || action === "check" ? verify(data, target) : undefined;
+    const source = join(out, target.filename);
+    // A fresh checkout has no dist/. Never silently replace an invalid release.
+    const fromDisk = action === "verify" || (installing &&
+      (values.out !== undefined || lstatSync(source, { throwIfNoEntry: false }) !== undefined));
+    if (installing) deps.log(fromDisk ? "Reading" : "Building", fromDisk ? source : target.mod);
+    const data = fromDisk ? readFileSync(source) : deps.build(content, target);
+    const assets = action === "verify" || action === "check" || installing ? verify(data, target) : undefined;
     if (replay) target.replay(content, assets ?? deps.unpack(data, target), strict && !!target.supportsReceivers);
     const digest = sha256(data);
     deps.log(target.filename, data.length, digest, digest === target.sha256 ? "release match" : "development build");
-    if (action === "build") pending.set(target, data);
+    if (action === "build" || installing) pending.set(target, data);
   }
   // A failed transform must not leave a partially built set on disk.
-  for (const [target, data] of pending) deps.log("Wrote", writeOutput(out, content, target, data));
+  for (const [target, data] of pending) {
+    const path = writeOutput(destination, content, target, data);
+    if (installing) verify(readFileSync(path), target);
+    deps.log(installing ? "Installed" : "Wrote", path);
+  }
 }
 
 if (import.meta.main) {

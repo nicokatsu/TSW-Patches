@@ -17,7 +17,8 @@ Older debugging scripts depended on earlier patches and local checkpoints. This 
 
 | File | Responsibilities |
 | --- | --- |
-| `tswfix/cli.ts` | Parse arguments, locate files, and dispatch commands. |
+| `run.ps1` | Forward arguments and exit codes, and ask Windows for the Documents folder during installation. |
+| `tswfix/cli.ts` | Parse arguments, locate files, and dispatch commands. Verify all selected packages before writing any of them during installation. |
 | `tswfix/model.ts` and `tswfix/targets.ts` | Define the target interface, register CLI targets, and set the batch execution order. |
 | `tswfix/build.ts` | Read original assets, validate inputs, control package entry order, verify releases, and write output. |
 | `tswfix/binary.ts` | Read large packages by offset, read in-memory buffers, and handle little-endian integers and Unreal Engine strings. |
